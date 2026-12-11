@@ -1,0 +1,21 @@
+# Zelftest van de centrale security-scan (kaart b5cfc0ff). Publieke repo: GitHub-runners, geen secrets.
+name: selftest
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: reeks.sh
+        run: bash security-scan/reeks.test.sh
+      - name: samenvatting
+        run: python3 -I security-scan/samenvatting_check.py
+      - name: geen @main-pins en geen ongepinde actions
+        run: |
+          ! grep -nE 'uses: [^.][^@]*@(main|master|v[0-9]+)\s*$' .github/workflows/*.yml security-scan/action.yml

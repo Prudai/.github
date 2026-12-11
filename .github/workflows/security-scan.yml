@@ -1,0 +1,61 @@
+# Centrale security-scan voor alle Prudai-repo's (kaart b5cfc0ff, Beau 11-12-2026 "Ja, volledig").
+# Aanroepen vanuit .github/workflows/security-scan.yml in de repo, vastgepind op een SHA van deze repo:
+#
+#   jobs:
+#     security-scan:
+#       uses: Prudai/.github/.github/workflows/security-scan.yml@<sha>
+#       # BCJonkhout-repo's (geen toegang tot de org-runners):
+#       # with: { runs-on: '["ubuntu-latest"]' }
+#
+# Wat hij doet: gitleaks (PR: base..head; push naar main: before..after met veilige terugval bij force-push;
+# schedule/dispatch: de boom), Trivy fs en Semgrep CE; blokkerend op elk secret en CRITICAL met fix, behalve
+# geldige uitzonderingen in .github/security-scan/uitzonderingen.json van de aanroepende repo (kaart 6374fb23).
+# Alleen aantallen in de log; rapporten 14 dagen als artefact. Runbook: docs/runbooks/secret-scanning.md (/root/docs).
+# Wijzigen: PR hier, daarna de pin in de aanroepers ophogen (bewust per repo, geen @main).
+name: security-scan (centraal)
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON-lijst runnerlabels
+        type: string
+        default: '["self-hosted","linux","x64","prudai","prudai-ci"]'
+      blokkerend:
+        description: '"true" (standaard) of "false" (alleen rapporteren)'
+        type: string
+        default: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # PR en push: volledige historie (zonder blobs) voor de commitreeks van gitleaks en de Semgrep-baseline.
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '0' || '1' }}
+          filter: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'blob:none' || '' }}
+
+      - name: Scan
+        id: scan
+        uses: Prudai/.github/security-scan@23f723f807ae789076c9ac6063a49a813a8b08ac # action uit deze repo, zelfde PR
+        with:
+          blokkerend: ${{ inputs.blokkerend }}
+          event: ${{ github.event_name }}
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event.after }}
+
+      - name: Rapporten bewaren
+        if: always()
+        continue-on-error: ${{ inputs.blokkerend != 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-scan
+          path: ${{ runner.temp }}/security-scan
+          retention-days: 14
+          if-no-files-found: warn

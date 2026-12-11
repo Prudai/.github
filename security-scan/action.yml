@@ -1,0 +1,128 @@
+# Centrale security-scan (kaart b5cfc0ff; logica uit kaart baf20304/6374fb23, ongewijzigd behalve de push-reeks).
+# gitleaks (secrets), Trivy fs (afhankelijkheden, secrets, misconfiguratie) en Semgrep CE (SAST).
+# Wordt aangeroepen door .github/workflows/security-scan.yml (workflow_call) in deze repo; niet rechtstreeks gebruiken.
+# Log = alleen aantallen en returncodes; scanner-stderr staat in *.log in het artefact. gitleaks draait met --redact.
+name: prudai-security-scan
+description: gitleaks + Trivy fs + Semgrep CE met gedateerde uitzonderingen per repo (alleen aantallen in de log)
+inputs:
+  blokkerend:
+    description: '"true" = de job faalt op een secret, CRITICAL met fix of een scanner die niet draaide'
+    default: "true"
+  event:
+    description: github.event_name van de aanroeper
+    required: true
+  base:
+    description: PR-basis-sha of push-before
+    default: ""
+  head:
+    description: PR-kop-sha of push-after
+    default: ""
+outputs:
+  scan_dir:
+    description: map met de rapporten
+    value: ${{ steps.voorbereiden.outputs.scan_dir }}
+runs:
+  using: composite
+  steps:
+    - name: Voorbereiden
+      id: voorbereiden
+      shell: bash
+      env:
+        BLOK: ${{ inputs.blokkerend }}
+      run: |
+        # Rapporten buiten de werkmap, zodat de scanners hun eigen uitvoer niet scannen.
+        echo "SCAN_DIR=$RUNNER_TEMP/security-scan" >> "$GITHUB_ENV"
+        echo "scan_dir=$RUNNER_TEMP/security-scan" >> "$GITHUB_OUTPUT"
+        mkdir -p "$RUNNER_TEMP/security-scan" "$RUNNER_TEMP/sec-bin"
+        echo "$RUNNER_TEMP/sec-bin" >> "$GITHUB_PATH"
+        echo "BLOKKEREND=$BLOK" >> "$GITHUB_ENV"
+
+    - name: Trivy installeren (officiele action, vastgepind)
+      continue-on-error: ${{ inputs.blokkerend != 'true' }}
+      uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+      with:
+        version: v0.76.2  # 05-11-2026
+
+    - name: gitleaks
+      shell: bash
+      env:
+        GITLEAKS_VERSION: "8.30.1"  # 21-03-2026
+        GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        EVENT: ${{ inputs.event }}
+        VAN: ${{ inputs.base }}
+        TOT: ${{ inputs.head }}
+      run: |
+        rc=0
+        {
+          tarball="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" &&
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum -c --quiet - &&
+          tar -xzf "$tarball" -C "$RUNNER_TEMP/sec-bin" gitleaks
+        } || rc=$?
+        if [ "$rc" = 0 ]; then
+          common=(--redact --no-banner --exit-code 0 --report-format sarif --report-path "$SCAN_DIR/gitleaks.sarif")
+          # PR: base..head. Push naar main: before..after (ook een secret dat in dezelfde push weer is weggehaald);
+          # force-push/nieuwe tak: veilige terugvalreeks. Schedule/dispatch: de boom (de nachtscan doet de historie).
+          reeks="$(bash "$GITHUB_ACTION_PATH/reeks.sh" "$EVENT" "$VAN" "$TOT")"
+          echo "gitleaks-reeks: ${reeks}"
+          if [ "$reeks" = "DIR" ]; then
+            "$RUNNER_TEMP/sec-bin/gitleaks" dir "${common[@]}" . >/dev/null 2>"$SCAN_DIR/gitleaks.log" || rc=$?
+          else
+            "$RUNNER_TEMP/sec-bin/gitleaks" git "${common[@]}" --log-opts="$reeks" . >/dev/null 2>"$SCAN_DIR/gitleaks.log" || rc=$?
+          fi
+        fi
+        echo "GITLEAKS_RC=$rc" >> "$GITHUB_ENV"
+        echo "gitleaks rc=$rc"
+        [ "$rc" = 0 ] || echo "gitleaks: zie gitleaks.log in het artefact"
+
+    - name: Trivy fs
+      shell: bash
+      run: |
+        rc=0
+        timeout 900 trivy fs --quiet --exit-code 0 --scanners vuln,secret,misconfig \
+          --skip-dirs node_modules --skip-dirs .git \
+          --format json --output "$SCAN_DIR/trivy.json" . >/dev/null 2>"$SCAN_DIR/trivy.log" || rc=$?
+        if [ "$rc" = 0 ]; then
+          trivy convert --quiet --format sarif --output "$SCAN_DIR/trivy.sarif" "$SCAN_DIR/trivy.json" >/dev/null 2>>"$SCAN_DIR/trivy.log" || rc=$?
+        fi
+        echo "TRIVY_RC=$rc" >> "$GITHUB_ENV"
+        echo "trivy rc=$rc"
+        [ "$rc" = 0 ] || echo "trivy: zie trivy.log in het artefact"
+
+    - name: Semgrep CE
+      shell: bash
+      env:
+        SEMGREP_VERSION: "1.186.0"  # 18-11-2026
+        SEMGREP_DEPS_NOT_NEWER_THAN: "2026-11-24T00:00:00Z"  # ook alle afhankelijkheden >= 7 dagen oud
+        EVENT: ${{ inputs.event }}
+        BASE_SHA: ${{ inputs.base }}
+      run: |
+        rc=0
+        venv="$RUNNER_TEMP/semgrep-venv"
+        { uv venv --quiet --python 3.11 "$venv" &&
+          uv pip install --quiet --python "$venv/bin/python" --exclude-newer "$SEMGREP_DEPS_NOT_NEWER_THAN" "semgrep==${SEMGREP_VERSION}"; } || rc=$?
+        if [ "$rc" = 0 ]; then
+          args=(scan --config p/default --metrics off --disable-version-check --quiet --jobs 2
+                --timeout 20 --max-target-bytes 1000000
+                --json-output "$SCAN_DIR/semgrep.json" --sarif-output "$SCAN_DIR/semgrep.sarif")
+          # PR: alleen nieuwe bevindingen ten opzichte van de basis.
+          [ "$EVENT" = "pull_request" ] && args+=(--baseline-commit "$BASE_SHA")
+          timeout 1500 "$venv/bin/semgrep" "${args[@]}" >/dev/null 2>"$SCAN_DIR/semgrep.log" || rc=$?
+        fi
+        echo "SEMGREP_RC=$rc" >> "$GITHUB_ENV"
+        echo "semgrep rc=$rc"
+        [ "$rc" = 0 ] || echo "semgrep: zie semgrep.log in het artefact"
+
+    - name: Zelftest samenvatting
+      if: always()
+      shell: bash
+      run: python3 -I "$GITHUB_ACTION_PATH/samenvatting_check.py"
+
+    - name: Samenvatting (alleen aantallen)
+      if: always()
+      shell: bash
+      env:
+        BASE_SHA: ${{ inputs.event == 'pull_request' && inputs.base || '' }}
+        UITZONDERINGEN: .github/security-scan/uitzonderingen.json
+      run: python3 -I "$GITHUB_ACTION_PATH/samenvatting.py"
