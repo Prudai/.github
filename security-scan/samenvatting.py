@@ -39,7 +39,7 @@ def _load(path: Path):
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8") or "null")
-    except (ValueError, OSError):
+    except (ValueError, OSError):  # stille-catch: ok — onleesbaar rapport = None; de aanroeper telt dat als scannerfout (fail-closed)
         return None
 
 
