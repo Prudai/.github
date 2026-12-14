@@ -43,7 +43,7 @@ jobs:
 
       - name: Scan
         id: scan
-        uses: Prudai/.github/security-scan@23f723f807ae789076c9ac6063a49a813a8b08ac # action uit deze repo, zelfde PR
+        uses: Prudai/.github/security-scan@97504e0e8392c9dc88526ec106caeea4215fcc1c # action uit deze repo, zelfde PR
         with:
           blokkerend: ${{ inputs.blokkerend }}
           event: ${{ github.event_name }}
