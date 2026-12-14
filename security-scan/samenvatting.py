@@ -281,7 +281,7 @@ def markdown(s: dict) -> str:
     lines = [
         f"## Security-scan ({s['modus']})",
         "",
-        "Alleen aantallen; details staan in het artefact `security-scan` (14 dagen, geredigeerd).",
+        "Alleen aantallen; details staan in het artefact `security-scan` (3 dagen, geredigeerd).",
         "",
         "| Scanner | Wat | Aantal |",
         "|---|---|---|",
