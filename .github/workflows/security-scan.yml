@@ -10,7 +10,7 @@
 # Wat hij doet: gitleaks (PR: base..head; push naar main: before..after met veilige terugval bij force-push;
 # schedule/dispatch: de boom), Trivy fs en Semgrep CE; blokkerend op elk secret en CRITICAL met fix, behalve
 # geldige uitzonderingen in .github/security-scan/uitzonderingen.json van de aanroepende repo (kaart 6374fb23).
-# Alleen aantallen in de log; rapporten 14 dagen als artefact. Runbook: docs/runbooks/secret-scanning.md (/root/docs).
+# Alleen aantallen in de log; rapporten 3 dagen als artefact. Runbook: docs/runbooks/secret-scanning.md (/root/docs).
 # Wijzigen: PR hier, daarna de pin in de aanroepers ophogen (bewust per repo, geen @main).
 name: security-scan (centraal)
 
@@ -52,10 +52,12 @@ jobs:
 
       - name: Rapporten bewaren
         if: always()
-        continue-on-error: ${{ inputs.blokkerend != 'true' }}
+        # Het bewaren is een gemak, geen poort: de poort is de scanstap hierboven. Een vol artefactquotum van de org
+        # ("Artifact storage quota has been hit") mag de job niet rood maken (zelfde als vps-utils#420).
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: security-scan
           path: ${{ runner.temp }}/security-scan
-          retention-days: 14
+          retention-days: 3
           if-no-files-found: warn
