@@ -216,3 +216,17 @@ test("main: export zet manifest en brokken in GITHUB_OUTPUT, import leest ze uit
     assert.equal(verify({ dir: back, expectName: "@prudai/cli", registry: "npmjs", dryRun: true }).version, "0.2.2");
   } finally { for (const d of [src, out, back]) rmSync(d, { recursive: true, force: true }); }
 });
+
+test("main: een dry-run vraagt het register toch op (bewijst de toegang) maar past de versieguard niet toe", () => {
+  const dir = pkgDir({ name: "@prudai/cli", version: "0.0.0" });
+  try {
+    const lines = [];
+    const code = main(["plan", "--tag", "12/merge", "--prefix", "v", "--package-dir", dir, "--expect-name", "@prudai/cli", "--registry", "npmjs", "--dry-run-version", "0.0.0-dryrun.1"], {}, { lookup: () => ({ latest: "0.2.1", versions: ["0.2.1"] }), log: (m) => lines.push(m) });
+    assert.equal(code, 0);
+    assert.match(lines.join("\n"), /register bereikbaar.*latest 0\.2\.1/);
+    assert.match(lines.join("\n"), /^version=0\.0\.0-dryrun\.1$/m);
+    // register onbereikbaar (geen 404) = ook in een dry-run rood: zo valt een kapotte toegang in de PR op
+    const bad = main(["plan", "--tag", "12/merge", "--prefix", "v", "--package-dir", dir, "--expect-name", "@prudai/cli", "--registry", "npmjs", "--dry-run-version", "0.0.0-dryrun.1"], {}, { lookup: () => { throw new Error("register opvragen mislukt: 401"); }, log: () => {} });
+    assert.equal(bad, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

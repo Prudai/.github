@@ -214,7 +214,9 @@ export function main(argv, env = process.env, deps = {}) {
       const dryRunVersion = f["dry-run-version"] || "";
       const isOnMain = dryRunVersion ? true : f["on-main"] ? f["on-main"] === "yes" : onMain(env.GITHUB_SHA ?? "HEAD", env.MAIN_REF ?? "origin/main");
       checkPackage(pkg, { expectName: f["expect-name"], registry: f.registry });
-      const registryState = dryRunVersion ? null : lookup(pkg.name, f.registry);
+      // Ook in een dry-run opvragen: een kapotte registertoegang valt dan in de PR op, niet pas bij de eerste echte tag.
+      const registryState = lookup(pkg.name, f.registry);
+      if (dryRunVersion) log(`register bereikbaar: ${pkg.name} latest ${registryState.latest ?? "(geen)"}, ${registryState.versions.length} versies (guard in dry-run niet toegepast)`);
       const result = plan({ tag: f.tag, prefix: f.prefix, pkg, expectName: f["expect-name"], registry: f.registry, registryState, dryRunVersion, onMain: isOnMain });
       emit({ name: result.name, version: result.version, "dist-tag": result.distTag });
     } else if (command === "seal") {
