@@ -169,14 +169,18 @@ export function importManifest({ manifest, dir }) {
   writeFileSync(join(dir, "release.json"), `${JSON.stringify(parsed, null, 2)}\n`);
 }
 
-/** Na het publiceren: staat de versie op het register (en is het latest als dat de bedoeling was)? Begrensd aantal pogingen. */
-export function confirm({ name, version, distTag, registry, lookup = (n, r) => lookupRegistry(n, r), attempts = 6, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
+/**
+ * Na het publiceren: staat de versie op het register (en is het latest als dat de bedoeling was)? Begrensd aantal pogingen.
+ * npm zegt "may take a few minutes to become available" en dat klopte: @prudai/cli@0.2.2 stond er pas na ongeveer 5 minuten (15-12-2026);
+ * het venster is daarom ±15 minuten (60 pogingen, 15 s ertussen).
+ */
+export function confirm({ name, version, distTag, registry, lookup = (n, r) => lookupRegistry(n, r), attempts = 60, intervalMs = 15000, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   let last = "";
   for (let i = 0; i < attempts; i++) {
     const state = lookup(name, registry);
     if (state.versions.includes(version) && (distTag !== "latest" || state.latest === version)) return state;
     last = `versies ${state.versions.length}, latest ${state.latest}`;
-    if (i < attempts - 1) sleep(5000);
+    if (i < attempts - 1) sleep(intervalMs);
   }
   throw new Error(`${name}@${version} staat na ${attempts} pogingen niet (als ${distTag}) op het register (${last})`);
 }

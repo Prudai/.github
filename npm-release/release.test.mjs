@@ -166,6 +166,13 @@ test("confirm: wacht begrensd tot de versie (en latest) op het register staat", 
   assert.doesNotThrow(() => confirm({ name: "@prudai/cli", version: "0.3.0-rc.1", distTag: "next", registry: "npmjs", lookup: () => ({ latest: "0.2.1", versions: ["0.2.1", "0.3.0-rc.1"] }), sleep: () => {} }));
 });
 
+test("confirm: het standaard wachtvenster dekt de vertraging van het npm-register (v0.2.2: ~5 min tot de versie zichtbaar was)", () => {
+  let waitedMs = 0;
+  assert.throws(() => confirm({ name: "@prudai/cli", version: "0.2.2", distTag: "latest", registry: "npmjs", lookup: () => ({ latest: "0.2.1", versions: ["0.2.1"] }), sleep: (ms) => { waitedMs += ms; } }), /pogingen/);
+  assert.ok(waitedMs >= 10 * 60 * 1000, `wacht maar ${waitedMs / 1000} s; npm had bij v0.2.2 ongeveer 5 minuten nodig`);
+  assert.ok(waitedMs <= 20 * 60 * 1000, `wacht ${waitedMs / 1000} s: de job blijft te lang hangen als het echt misgaat`);
+});
+
 test("overdracht: het manifest reist als kleine jobuitvoer; een veranderde tarball in de cache wordt geweigerd", () => {
   const src = pkgDir({ name: "@prudai/cli", version: "0.2.2", files: ["index.js"] });
   const out = tmp(), cache = tmp();
