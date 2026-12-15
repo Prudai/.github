@@ -31,11 +31,11 @@ on:
   workflow_call:
     inputs:
       package-name:
-        description: Verwachte pakketnaam (package.json moet dit zeggen), bv. '@prudai/cli'
+        description: "Verwachte pakketnaam (package.json moet dit zeggen), bv. '@prudai/cli'"
         type: string
         required: true
       package-dir:
-        description: Map van het pakket, relatief aan de repo-root
+        description: "Map van het pakket, relatief aan de repo-root"
         type: string
         default: "."
       tag-prefix:
@@ -43,31 +43,31 @@ on:
         type: string
         default: "v"
       registry:
-        description: npmjs (Trusted Publishing) of github (GitHub Packages, GITHUB_TOKEN)
+        description: "npmjs (Trusted Publishing) of github (GitHub Packages, GITHUB_TOKEN)"
         type: string
         default: npmjs
       build-command:
-        description: Shell-commando's vanaf de repo-root: installeren, controleren, testen. $VERSION is de versie uit de tag.
+        description: "Shell-commando's vanaf de repo-root: installeren, controleren, testen. $VERSION is de versie uit de tag."
         type: string
         required: true
       stamp-command:
-        description: Extra commando's na `npm pkg set version`, voor een versie die ook elders staat (bv. src/version.ts). $VERSION staat gezet.
+        description: "Extra commando's na `npm pkg set version`, voor een versie die ook elders staat (bv. src/version.ts). $VERSION staat gezet."
         type: string
         default: ""
       build-runs-on:
-        description: JSON-lijst runnerlabels voor build en test (publieke repo's gebruiken ["ubuntu-latest"])
+        description: "JSON-lijst runnerlabels voor build en test (publieke repo's gebruiken [\"ubuntu-latest\"])"
         type: string
         default: '["self-hosted","linux","x64","prudai","prudai-ci"]'
       bun-version:
-        description: Bun-versie voor de build; leeg = geen Bun
+        description: "Bun-versie voor de build; leeg = geen Bun"
         type: string
         default: "1.3.6"
       node-version:
-        description: Node-versie voor de build
+        description: "Node-versie voor de build"
         type: string
         default: "22"
       dry-run:
-        description: Alles uitvoeren behalve de echte publicatie (npm publish --dry-run); versie 0.0.0-dryrun.<run>, geen tag nodig
+        description: "Alles uitvoeren behalve de echte publicatie (npm publish --dry-run); versie 0.0.0-dryrun.<run>, geen tag nodig"
         type: boolean
         default: false
 

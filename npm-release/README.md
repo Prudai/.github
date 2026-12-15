@@ -22,4 +22,4 @@ npm toetst de bestandsnaam van de *aanroepende* workflow: koppel op npmjs.com `r
 **Dry-run:** `dry-run: true` (bij een pull request die `release.yml` wijzigt) draait de hele keten met versie `0.0.0-dryrun.<run>` en
 `npm publish --dry-run`; zo blijft de keten getest zonder te publiceren.
 
-Tests: `node --test npm-release/` (draait in `selftest`). Wijzigen: PR hier, daarna de pin in de aanroepers ophogen (bewust per repo).
+Tests: `node --test npm-release/release.test.mjs` (draait in `selftest`). Wijzigen: PR hier, daarna de pin in de aanroepers ophogen (bewust per repo).
