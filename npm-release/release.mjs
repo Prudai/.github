@@ -238,8 +238,7 @@ export function main(argv, env = process.env, deps = {}) {
       throw new Error(`onbekende opdracht "${command}" (plan, seal, export, import, verify, confirm)`);
     }
     return 0;
-  } catch (error) {
-    // stille-catch: ok — de fout gaat als ::error:: naar de Actions-log en de exitcode is 1; er is geen GlitchTip in een CI-script
+  } catch (error) { // stille-catch: ok — de fout gaat als ::error:: naar de Actions-log en de exitcode is 1; een CI-script heeft geen GlitchTip
     log(`::error::${error.message}`);
     return 1;
   }
