@@ -1,0 +1,277 @@
+# Centrale npm-release voor alle Prudai-pakketten: versietag = release (Beau 15-12-2026, CATO 64d76c05).
+# Aanroepen vanuit .github/workflows/release.yml in de repo, vastgepind op een SHA van deze repo (org-regel: sha_pinning_required):
+#
+#   on:
+#     push: { tags: ['v*'] }
+#     pull_request: { paths: ['.github/workflows/release.yml'] }   # dry-run van de hele keten, publiceert niets
+#   jobs:
+#     cli:
+#       if: github.event_name == 'pull_request' || startsWith(github.ref_name, 'v')
+#       permissions: { contents: read, id-token: write, packages: write }   # id-token: OIDC naar npm; packages: GitHub Packages
+#       uses: Prudai/.github/.github/workflows/npm-release.yml@<sha>
+#       with:
+#         package-name: '@prudai/cli'
+#         build-command: |
+#           bun install --frozen-lockfile
+#           bun test
+#         dry-run: ${{ github.event_name == 'pull_request' }}
+#
+# Route (bron: docs.npmjs.com/trusted-publishers, gelezen 15-12-2026, houdbaar_tot 2027-03-15):
+#   - build + test op onze self-hosted runner (job `build`), daarna `npm pack` -> tarball + release.json als artefact;
+#   - publiceren in een eigen job op een GitHub-hosted runner (`publish`): npm Trusted Publishing (OIDC) ondersteunt
+#     self-hosted runners niet. Die job draait geen code uit de aanroepende repo, alleen de gepinde tooling uit deze repo en
+#     publiceert exact de tarball uit `build` (sha512 gecontroleerd). Geen NPM_TOKEN, nergens.
+#   - npm valideert de bestandsnaam van de AANROEPENDE workflow (npm/documentation#1755): de trusted publisher op npmjs.com
+#     verwijst dus naar release.yml van de repo, niet naar dit bestand.
+#   - provenance: npm maakt die alleen voor publieke repo's; voor een private repo slaan we `--provenance` over.
+# GitHub Packages (registry: github): zelfde keten, publish met GITHUB_TOKEN (packages: write), geen trusted publisher nodig.
+name: npm-release (centraal)
+
+on:
+  workflow_call:
+    inputs:
+      package-name:
+        description: Verwachte pakketnaam (package.json moet dit zeggen), bv. '@prudai/cli'
+        type: string
+        required: true
+      package-dir:
+        description: Map van het pakket, relatief aan de repo-root
+        type: string
+        default: "."
+      tag-prefix:
+        description: "Tag = <prefix><versie>, bv. 'v' voor v0.2.2 of 'ordo-v' voor ordo-v0.1.1"
+        type: string
+        default: "v"
+      registry:
+        description: npmjs (Trusted Publishing) of github (GitHub Packages, GITHUB_TOKEN)
+        type: string
+        default: npmjs
+      build-command:
+        description: Shell-commando's vanaf de repo-root: installeren, controleren, testen. $VERSION is de versie uit de tag.
+        type: string
+        required: true
+      stamp-command:
+        description: Extra commando's na `npm pkg set version`, voor een versie die ook elders staat (bv. src/version.ts). $VERSION staat gezet.
+        type: string
+        default: ""
+      build-runs-on:
+        description: JSON-lijst runnerlabels voor build en test (publieke repo's gebruiken ["ubuntu-latest"])
+        type: string
+        default: '["self-hosted","linux","x64","prudai","prudai-ci"]'
+      bun-version:
+        description: Bun-versie voor de build; leeg = geen Bun
+        type: string
+        default: "1.3.6"
+      node-version:
+        description: Node-versie voor de build
+        type: string
+        default: "22"
+      dry-run:
+        description: Alles uitvoeren behalve de echte publicatie (npm publish --dry-run); versie 0.0.0-dryrun.<run>, geen tag nodig
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # Trusted Publishing vraagt npm >= 11.5.1 en Node >= 22.14; vastgepind, bewust ophogen.
+  NPM_VERSION: "11.21.1"
+  TOOLING: .npm-release-tooling/npm-release/release.mjs
+
+jobs:
+  build:
+    name: build + test ${{ inputs.package-name }}
+    runs-on: ${{ fromJSON(inputs.build-runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    concurrency:
+      group: npm-release-${{ inputs.package-name }}
+      cancel-in-progress: false
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      dist-tag: ${{ steps.plan.outputs.dist-tag }}
+      artifact: ${{ steps.art.outputs.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # voor de controle dat de tag op main staat
+          persist-credentials: false
+
+      # Het gereedschap komt uit dezelfde commit als deze workflow (job.workflow_sha), nooit uit de aanroepende repo.
+      - name: Release-gereedschap ophalen
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .npm-release-tooling
+          sparse-checkout: npm-release
+          persist-credentials: false
+
+      - name: Gereedschap aanwezig en buiten git houden
+        run: |
+          set -euo pipefail
+          test -f "$TOOLING" || { echo "::error::release.mjs ontbreekt in de gereedschapscheckout"; exit 1; }
+          echo ".npm-release-tooling" >> .git/info/exclude
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: inputs.bun-version != ''
+        with:
+          bun-version: ${{ inputs.bun-version }}
+
+      - name: Plan (tag -> versie, guards)
+        id: plan
+        env:
+          TAG: ${{ github.ref_name }}
+          PREFIX: ${{ inputs.tag-prefix }}
+          PACKAGE_DIR: ${{ inputs.package-dir }}
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          REGISTRY: ${{ inputs.registry }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          NODE_AUTH_TOKEN: ${{ inputs.registry == 'github' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          args=(plan --tag "$TAG" --prefix "$PREFIX" --package-dir "$PACKAGE_DIR" --expect-name "$PACKAGE_NAME" --registry "$REGISTRY")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run-version "0.0.0-dryrun.${GITHUB_RUN_NUMBER}"); fi
+          node "$TOOLING" "${args[@]}"
+
+      - name: Artefactnaam
+        id: art
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+        run: echo "name=npm-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(echo "$PACKAGE_NAME" | tr '@/' '--')" >> "$GITHUB_OUTPUT"
+
+      - name: Versie uit de tag in het pakket zetten
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          PACKAGE_DIR: ${{ inputs.package-dir }}
+          STAMP_COMMAND: ${{ inputs.stamp-command }}
+        run: |
+          set -euo pipefail
+          (cd "$PACKAGE_DIR" && npm pkg set "version=$VERSION")
+          if [ -n "$STAMP_COMMAND" ]; then bash -euo pipefail -c "$STAMP_COMMAND"; fi
+
+      - name: Build en test
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: bash -euo pipefail -c "$BUILD_COMMAND"
+
+      - name: Pakket maken en verzegelen (npm pack, sha512)
+        env:
+          PACKAGE_DIR: ${{ inputs.package-dir }}
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          DIST_TAG: ${{ steps.plan.outputs.dist-tag }}
+          REGISTRY: ${{ inputs.registry }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/npm-release-out"
+          rm -rf -- "$out"; mkdir -p "$out"
+          (cd "$PACKAGE_DIR" && npm pack --pack-destination "$out")
+          node "$TOOLING" seal --out-dir "$out" --name "$PACKAGE_NAME" --version "$VERSION" --dist-tag "$DIST_TAG" --registry "$REGISTRY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.art.outputs.name }}
+          path: ${{ runner.temp }}/npm-release-out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publiceren ${{ inputs.package-name }}${{ inputs.dry-run && ' (dry-run)' || '' }}
+    needs: build
+    # GitHub-hosted: npm Trusted Publishing werkt niet vanaf een self-hosted runner. Geen code uit de aanroepende repo in deze job.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # OIDC-token voor npm
+      packages: write # GITHUB_TOKEN naar GitHub Packages
+    steps:
+      - name: Release-gereedschap ophalen
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .npm-release-tooling
+          sparse-checkout: npm-release
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/npm-release-out
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          registry-url: ${{ inputs.registry == 'github' && 'https://npm.pkg.github.com' || 'https://registry.npmjs.org' }}
+          package-manager-cache: false # nooit cache in een release
+
+      - name: npm op de vereiste versie
+        run: |
+          set -euo pipefail
+          npm install -g "npm@${NPM_VERSION}"
+          echo "node $(node -v), npm $(npm -v)"
+
+      - name: Tarball en register opnieuw toetsen
+        id: verify
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          REGISTRY: ${{ inputs.registry }}
+          DRY_RUN: ${{ inputs.dry-run && 'yes' || 'no' }}
+          NODE_AUTH_TOKEN: ${{ inputs.registry == 'github' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          node "$TOOLING" verify --dir "$RUNNER_TEMP/npm-release-out" --expect-name "$PACKAGE_NAME" --registry "$REGISTRY" --dry-run "$DRY_RUN"
+
+      - name: Publiceren op npmjs (OIDC, geen token)
+        if: inputs.registry == 'npmjs'
+        env:
+          TARBALL: ${{ steps.verify.outputs.tarball }}
+          DIST_TAG: ${{ steps.verify.outputs.dist-tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          args=(publish "$TARBALL" --tag "$DIST_TAG" --access public)
+          # Provenance maakt npm alleen voor een publieke repo; expliciet vragen in een private repo faalt.
+          if [ "$REPO_PRIVATE" = "false" ]; then args+=(--provenance); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if ! npm "${args[@]}"; then
+            echo "::error::npm publish is geweigerd. Controleer op npmjs.com -> pakket -> Settings -> Trusted Publisher: organisatie/repo, workflowbestand (release.yml van de AANROEPENDE repo) en dat onder 'Allowed actions' ook 'npm publish' aanstaat (alleen 'npm stage publish' geeft een 403). Een nieuwe koppeling vervalt als de eerste publicatie niet binnen 2 dagen volgt."
+            exit 1
+          fi
+
+      - name: Publiceren op GitHub Packages (GITHUB_TOKEN)
+        if: inputs.registry == 'github'
+        env:
+          TARBALL: ${{ steps.verify.outputs.tarball }}
+          DIST_TAG: ${{ steps.verify.outputs.dist-tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=(publish "$TARBALL" --tag "$DIST_TAG")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          npm "${args[@]}"
+
+      - name: Staat de versie op het register?
+        if: inputs.dry-run == false
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          REGISTRY: ${{ inputs.registry }}
+          VERSION: ${{ steps.verify.outputs.version }}
+          DIST_TAG: ${{ steps.verify.outputs.dist-tag }}
+          NODE_AUTH_TOKEN: ${{ inputs.registry == 'github' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          node "$TOOLING" confirm --name "$PACKAGE_NAME" --version "$VERSION" --dist-tag "$DIST_TAG" --registry "$REGISTRY"
+          echo "::notice::${PACKAGE_NAME}@${VERSION} staat op het register (dist-tag ${DIST_TAG})"
