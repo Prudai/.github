@@ -218,3 +218,7 @@ test("main: een dry-run vraagt het register toch op (bewijst de toegang) maar pa
     assert.equal(bad, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("confirm: de versie staat er maar latest is niet verschoven = nog niet bevestigd", () => {
+  assert.throws(() => confirm({ name: "@prudai/cli", version: "0.2.2", distTag: "latest", registry: "npmjs", attempts: 2, lookup: () => ({ latest: "0.2.1", versions: ["0.2.1", "0.2.2"] }), sleep: () => {} }), /na 2 pogingen/);
+});

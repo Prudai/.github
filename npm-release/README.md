@@ -23,3 +23,5 @@ npm toetst de bestandsnaam van de *aanroepende* workflow: koppel op npmjs.com `r
 `npm publish --dry-run`; zo blijft de keten getest zonder te publiceren.
 
 Tests: `node --test npm-release/release.test.mjs` (draait in `selftest`). Wijzigen: PR hier, daarna de pin in de aanroepers ophogen (bewust per repo).
+
+**Environment `npm-publish`:** de publish-job draait in dat GitHub-environment (dry-run: `npm-publish-dryrun`). Beperk het per repo tot de releasetags (Settings → Environments → npm-publish → Deployment branches and tags → tags `v*`, `cli-v*`, `ordo-v*`) en vul `npm-publish` in bij Environment name van de trusted publisher: zo kan een gewijzigde `release.yml` op een PR-tak niet naar npm publiceren.

@@ -88,7 +88,7 @@ jobs:
       contents: read
       packages: read
     concurrency:
-      group: npm-release-${{ inputs.package-name }}
+      group: npm-release-${{ inputs.package-name }}-${{ inputs.dry-run && 'dry-run' || github.ref }}
       cancel-in-progress: false
     outputs:
       version: ${{ steps.plan.outputs.version }}
@@ -190,11 +190,21 @@ jobs:
     # GitHub-hosted: npm Trusted Publishing werkt niet vanaf een self-hosted runner. Geen code uit de aanroepende repo in deze job.
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Echte publicaties draaien in environment npm-publish (per repo beperkt tot de releasetags); een dry-run krijgt een eigen, onbeperkt
+    # environment. De trusted publisher op npmjs.com noemt npm-publish, dus een publicatie vanuit een gewijzigde workflow op een PR-tak faalt.
+    environment: ${{ inputs.dry-run && 'npm-publish-dryrun' || 'npm-publish' }}
     permissions:
       contents: read
       id-token: write # OIDC-token voor npm
       packages: write # GITHUB_TOKEN naar GitHub Packages
     steps:
+      # Eerst de cache terughalen, dan pas het gereedschap: niets uit de cache staat tussen de checkout en `verify`.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .npm-release-out
+          key: npm-release-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.package-name }}
+          fail-on-cache-miss: true
+
       - name: Release-gereedschap ophalen
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -203,12 +213,6 @@ jobs:
           path: .npm-release-tooling
           sparse-checkout: npm-release
           persist-credentials: false
-
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .npm-release-out
-          key: npm-release-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.package-name }}
-          fail-on-cache-miss: true
 
       - name: Manifest herstellen uit de jobuitvoer (de cache wordt niet vertrouwd)
         env:
