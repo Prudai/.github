@@ -239,6 +239,7 @@ export function main(argv, env = process.env, deps = {}) {
     }
     return 0;
   } catch (error) {
+    // stille-catch: ok — de fout gaat als ::error:: naar de Actions-log en de exitcode is 1; er is geen GlitchTip in een CI-script
     log(`::error::${error.message}`);
     return 1;
   }
