@@ -189,7 +189,7 @@ jobs:
     needs: build
     # GitHub-hosted: npm Trusted Publishing werkt niet vanaf een self-hosted runner. Geen code uit de aanroepende repo in deze job.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25   # het confirm-venster is ±15 min (npm toont een nieuwe versie pas na enkele minuten)
     # Echte publicaties draaien in environment npm-publish (per repo beperkt tot de releasetags); een dry-run krijgt een eigen, onbeperkt
     # environment. De trusted publisher op npmjs.com noemt npm-publish, dus een publicatie vanuit een gewijzigde workflow op een PR-tak faalt.
     environment: ${{ inputs.dry-run && 'npm-publish-dryrun' || 'npm-publish' }}
