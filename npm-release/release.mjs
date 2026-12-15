@@ -4,7 +4,7 @@
 //   plan    tag -> versie + dist-tag, en de guards (naam, privé, tag op main, versie hoger dan 'latest')
 //   seal    na `npm pack`: tarball controleren en release.json (naam, versie, sha512) schrijven
 //   verify  in de publish-job: tarball tegen release.json, en het register nog eens toetsen
-//   export / import  de tarball van build naar publish als jobuitvoer (artefactquota is vol)
+//   export / import  het manifest (sha512) van build naar publish als jobuitvoer; de tarball zelf reist via actions/cache
 //   confirm na het publiceren: staat de versie (en latest) op het register? Begrensd aantal pogingen
 // Meldingen zijn Nederlands en gaan als ::error:: naar de Actions-log; bij een fout is de exitcode 1.
 import { spawnSync } from "node:child_process";
@@ -150,32 +150,23 @@ export function verify({ dir, expectName, registry, dryRun, lookup = (n, r) => l
 }
 
 /**
- * Overdracht van build naar publish zonder artefactopslag: de org-quota voor artefacten zit vol ("Artifact storage quota has been hit",
- * 15-12-2026), dus de tarball reist als jobuitvoer (base64 in brokken; één uitvoer mag maximaal 1 MB zijn). Verify controleert na afloop
- * de sha512 uit release.json, dus een afgekapte of veranderde overdracht wordt nooit gepubliceerd.
+ * Overdracht van build naar publish zonder artefactopslag (de org-quota voor artefacten zit vol, "Artifact storage quota has been hit",
+ * 15-12-2026; en de jobuitvoer is begrensd op 1 MiB, te klein voor de CLI): de tarball reist via actions/cache, het manifest (met de
+ * sha512) als kleine jobuitvoer. De cache wordt dus niet vertrouwd: `import` schrijft release.json opnieuw uit de jobuitvoer en `verify`
+ * weigert een tarball die er niet mee overeenkomt.
  */
-export const CHUNK = 700_000;
-export const MAX_CHUNKS = 3;
-
-export function exportPayload(dir, chunkSize = CHUNK, maxChunks = MAX_CHUNKS) {
+export function exportManifest(dir) {
   const manifest = JSON.parse(readFileSync(join(dir, "release.json"), "utf8"));
-  const b64 = readFileSync(join(dir, manifest.tarball)).toString("base64");
-  const chunks = [];
-  for (let i = 0; i < b64.length; i += chunkSize) chunks.push(b64.slice(i, i + chunkSize));
-  if (chunks.length > maxChunks) {
-    throw new Error(`pakket te groot voor de overdracht als jobuitvoer (${Math.round((b64.length * 3) / 4 / 1024)} kB, maximaal ${Math.floor((maxChunks * chunkSize * 3) / 4 / 1024)} kB): verhoog MAX_CHUNKS of kies een andere overdracht`);
-  }
-  return { manifest: JSON.stringify(manifest), chunks };
+  return JSON.stringify(manifest);
 }
 
-export function importPayload({ manifest, chunks, dir }) {
+export function importManifest({ manifest, dir }) {
   const parsed = JSON.parse(manifest);
   if (typeof parsed.tarball !== "string" || basename(parsed.tarball) !== parsed.tarball || !parsed.tarball.endsWith(".tgz")) {
     throw new Error("ongeldige bestandsnaam voor de tarball in het manifest");
   }
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "release.json"), `${JSON.stringify(parsed, null, 2)}\n`);
-  writeFileSync(join(dir, parsed.tarball), Buffer.from(chunks.join(""), "base64"));
 }
 
 /** Na het publiceren: staat de versie op het register (en is het latest als dat de bedoeling was)? Begrensd aantal pogingen. */
@@ -226,11 +217,10 @@ export function main(argv, env = process.env, deps = {}) {
       const v = verify({ dir: resolve(f.dir), expectName: f["expect-name"], registry: f.registry, dryRun: f["dry-run"] === "yes", lookup });
       emit({ version: v.version, "dist-tag": v.distTag, tarball: v.tarball, integrity: v.integrity });
     } else if (command === "export") {
-      const p = exportPayload(resolve(f.dir));
-      emit({ manifest: p.manifest, ...Object.fromEntries(Array.from({ length: MAX_CHUNKS }, (_, i) => [`payload-${i}`, p.chunks[i] ?? ""])) }, { quiet: true });
+      emit({ manifest: exportManifest(resolve(f.dir)) });
     } else if (command === "import") {
-      importPayload({ manifest: env.RELEASE_MANIFEST ?? "", chunks: Array.from({ length: MAX_CHUNKS }, (_, i) => env[`RELEASE_PAYLOAD_${i}`] ?? ""), dir: resolve(f.dir) });
-      log(`tarball hersteld in ${f.dir}`);
+      importManifest({ manifest: env.RELEASE_MANIFEST ?? "", dir: resolve(f.dir) });
+      log(`manifest hersteld in ${f.dir}`);
     } else if (command === "confirm") {
       confirm({ name: f.name, version: f.version, distTag: f["dist-tag"], registry: f.registry, lookup, ...(deps.sleep ? { sleep: deps.sleep } : {}) });
       emit({ bevestigd: `${f.name}@${f.version}` });

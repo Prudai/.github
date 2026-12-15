@@ -17,10 +17,10 @@
 #         dry-run: ${{ github.event_name == 'pull_request' }}
 #
 # Route (bron: docs.npmjs.com/trusted-publishers, gelezen 15-12-2026, houdbaar_tot 2027-03-15):
-#   - build + test op onze self-hosted runner (job `build`), daarna `npm pack` -> tarball + release.json als jobuitvoer;
+#   - build + test op onze self-hosted runner (job `build`), daarna `npm pack` -> tarball (cache) + release.json (jobuitvoer);
 #   - publiceren in een eigen job op een GitHub-hosted runner (`publish`): npm Trusted Publishing (OIDC) ondersteunt
 #     self-hosted runners niet. Die job draait geen code uit de aanroepende repo, alleen de gepinde tooling uit deze repo en
-#     publiceert exact de tarball uit `build` (sha512 gecontroleerd; overdracht als jobuitvoer, want de artefactquota van de org zit vol). Geen NPM_TOKEN, nergens.
+#     publiceert exact de tarball uit `build` (sha512 gecontroleerd; overdracht via de cache en een manifest als jobuitvoer, want de artefactquota van de org zit vol). Geen NPM_TOKEN, nergens.
 #   - npm valideert de bestandsnaam van de AANROEPENDE workflow (npm/documentation#1755): de trusted publisher op npmjs.com
 #     verwijst dus naar release.yml van de repo, niet naar dit bestand.
 #   - provenance: npm maakt die alleen voor publieke repo's; voor een private repo slaan we `--provenance` over.
@@ -94,9 +94,6 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       dist-tag: ${{ steps.plan.outputs.dist-tag }}
       manifest: ${{ steps.export.outputs.manifest }}
-      payload-0: ${{ steps.export.outputs.payload-0 }}
-      payload-1: ${{ steps.export.outputs.payload-1 }}
-      payload-2: ${{ steps.export.outputs.payload-2 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -117,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f "$TOOLING" || { echo "::error::release.mjs ontbreekt in de gereedschapscheckout"; exit 1; }
-          echo ".npm-release-tooling" >> .git/info/exclude
+          printf '%s\n' ".npm-release-tooling" ".npm-release-out" >> .git/info/exclude
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -173,12 +170,19 @@ jobs:
           rm -rf -- "$out"; mkdir -p "$out"
           (cd "$PACKAGE_DIR" && npm pack --pack-destination "$out")
           node "$TOOLING" seal --out-dir "$out" --name "$PACKAGE_NAME" --version "$VERSION" --dist-tag "$DIST_TAG" --registry "$REGISTRY"
+          rm -rf -- .npm-release-out; mkdir -p .npm-release-out; cp -- "$out"/*.tgz .npm-release-out/
 
-      # Geen artefactopslag: de org-quota daarvoor zit vol ("Artifact storage quota has been hit", 15-12-2026). De tarball
-      # (met sha512 in release.json) reist als jobuitvoer; `verify` in de publish-job weigert alles wat niet klopt.
-      - name: Tarball klaarzetten voor de publish-job
+      # Geen artefactopslag: de org-quota daarvoor zit vol ("Artifact storage quota has been hit", 15-12-2026) en een jobuitvoer is
+      # begrensd op 1 MiB, te klein voor de CLI. De tarball reist via de cache, het manifest (met sha512) als kleine jobuitvoer;
+      # de publish-job vertrouwt de cache niet maar toetst de tarball aan dat manifest.
+      - name: Manifest klaarzetten voor de publish-job
         id: export
         run: node "$TOOLING" export --dir "$RUNNER_TEMP/npm-release-out"
+
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .npm-release-out
+          key: npm-release-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.package-name }}
 
   publish:
     name: publiceren ${{ inputs.package-name }}${{ inputs.dry-run && ' (dry-run)' || '' }}
@@ -200,13 +204,16 @@ jobs:
           sparse-checkout: npm-release
           persist-credentials: false
 
-      - name: Tarball herstellen uit de jobuitvoer van build
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .npm-release-out
+          key: npm-release-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.package-name }}
+          fail-on-cache-miss: true
+
+      - name: Manifest herstellen uit de jobuitvoer (de cache wordt niet vertrouwd)
         env:
           RELEASE_MANIFEST: ${{ needs.build.outputs.manifest }}
-          RELEASE_PAYLOAD_0: ${{ needs.build.outputs.payload-0 }}
-          RELEASE_PAYLOAD_1: ${{ needs.build.outputs.payload-1 }}
-          RELEASE_PAYLOAD_2: ${{ needs.build.outputs.payload-2 }}
-        run: node "$TOOLING" import --dir "$RUNNER_TEMP/npm-release-out"
+        run: node "$TOOLING" import --dir .npm-release-out
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -228,7 +235,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ inputs.registry == 'github' && github.token || '' }}
         run: |
           set -euo pipefail
-          node "$TOOLING" verify --dir "$RUNNER_TEMP/npm-release-out" --expect-name "$PACKAGE_NAME" --registry "$REGISTRY" --dry-run "$DRY_RUN"
+          node "$TOOLING" verify --dir .npm-release-out --expect-name "$PACKAGE_NAME" --registry "$REGISTRY" --dry-run "$DRY_RUN"
 
       - name: Publiceren op npmjs (OIDC, geen token)
         if: inputs.registry == 'npmjs'

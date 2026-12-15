@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DENYLIST, checkPackage, checkRegistry, compareSemver, confirm, distTagFor, lookupRegistry, main, onMain, parseSemver, plan,
-  seal, verify, versionFromTag, exportPayload, importPayload, MAX_CHUNKS,
+  seal, verify, versionFromTag, exportManifest, importManifest,
 } from "./release.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "npm-release-test-"));
@@ -166,42 +166,29 @@ test("confirm: wacht begrensd tot de versie (en latest) op het register staat", 
   assert.doesNotThrow(() => confirm({ name: "@prudai/cli", version: "0.3.0-rc.1", distTag: "next", registry: "npmjs", lookup: () => ({ latest: "0.2.1", versions: ["0.2.1", "0.3.0-rc.1"] }), sleep: () => {} }));
 });
 
-test("payload: de tarball reist als jobuitvoer (geen artefactopslag) en komt byte voor byte aan", () => {
+test("overdracht: het manifest reist als kleine jobuitvoer; een veranderde tarball in de cache wordt geweigerd", () => {
   const src = pkgDir({ name: "@prudai/cli", version: "0.2.2", files: ["index.js"] });
-  const out = tmp(), back = tmp();
+  const out = tmp(), cache = tmp();
   try {
     spawnSync("npm", ["pack", "--ignore-scripts", "--pack-destination", out], { cwd: src, encoding: "utf8" });
     seal({ outDir: out, name: "@prudai/cli", version: "0.2.2", distTag: "latest", registry: "npmjs" });
-    const payload = exportPayload(out, 50, 100); // kleine brokken om het opdelen te testen
-    assert.ok(payload.chunks.length > 1);
-    assert.equal(MAX_CHUNKS, 3);
-    assert.ok(!payload.manifest.includes("\n"));
-    importPayload({ manifest: payload.manifest, chunks: payload.chunks, dir: back });
-    const ok = verify({ dir: back, expectName: "@prudai/cli", registry: "npmjs", dryRun: true });
-    assert.equal(ok.version, "0.2.2");
-    assert.deepEqual(readFileSync(join(back, "prudai-cli-0.2.2.tgz")), readFileSync(join(out, "prudai-cli-0.2.2.tgz")));
-    // een brok kwijt = verify weigert
-    const broken = tmp();
-    try {
-      importPayload({ manifest: payload.manifest, chunks: payload.chunks.slice(0, -1), dir: broken });
-      assert.throws(() => verify({ dir: broken, expectName: "@prudai/cli", registry: "npmjs", dryRun: true }), /integrity|checksum/i);
-    } finally { rmSync(broken, { recursive: true, force: true }); }
-    // een bestandsnaam met een pad in het manifest wordt nooit weggeschreven
-    const evil = JSON.stringify({ ...JSON.parse(payload.manifest), tarball: "../evil.tgz" });
-    assert.throws(() => importPayload({ manifest: evil, chunks: payload.chunks, dir: tmp() }), /bestandsnaam/i);
-  } finally { for (const d of [src, out, back]) rmSync(d, { recursive: true, force: true }); }
+    const manifest = exportManifest(out);
+    assert.ok(manifest.length < 1000 && !manifest.includes("\n"));
+    // de cache bevat alleen de tarball (en mogelijk een valse release.json)
+    writeFileSync(join(cache, "prudai-cli-0.2.2.tgz"), readFileSync(join(out, "prudai-cli-0.2.2.tgz")));
+    writeFileSync(join(cache, "release.json"), JSON.stringify({ ...JSON.parse(manifest), integrity: "sha512-vals" }));
+    importManifest({ manifest, dir: cache }); // overschrijft de release.json uit de cache met die uit de jobuitvoer
+    assert.equal(verify({ dir: cache, expectName: "@prudai/cli", registry: "npmjs", dryRun: true }).version, "0.2.2");
+    // een vergiftigde cache: andere tarball, zelfde bestandsnaam
+    writeFileSync(join(cache, "prudai-cli-0.2.2.tgz"), Buffer.concat([readFileSync(join(cache, "prudai-cli-0.2.2.tgz")), Buffer.from("x")]));
+    assert.throws(() => verify({ dir: cache, expectName: "@prudai/cli", registry: "npmjs", dryRun: true }), /integrity|checksum/i);
+    // een bestandsnaam met een pad wordt nooit weggeschreven
+    const evil = JSON.stringify({ ...JSON.parse(manifest), tarball: "../evil.tgz" });
+    assert.throws(() => importManifest({ manifest: evil, dir: tmp() }), /bestandsnaam/i);
+  } finally { for (const d of [src, out, cache]) rmSync(d, { recursive: true, force: true }); }
 });
 
-test("payload: te groot voor de jobuitvoer geeft een duidelijke fout", () => {
-  const out = tmp();
-  try {
-    writeFileSync(join(out, "x.tgz"), Buffer.alloc(3000, 1));
-    writeFileSync(join(out, "release.json"), JSON.stringify({ name: "n", version: "1.0.0", tarball: "x.tgz", integrity: "x", registry: "npmjs", distTag: "latest" }));
-    assert.throws(() => exportPayload(out, 100, 3), /te groot/i);
-  } finally { rmSync(out, { recursive: true, force: true }); }
-});
-
-test("main: export zet manifest en brokken in GITHUB_OUTPUT, import leest ze uit de omgeving", () => {
+test("main: export zet alleen het manifest in GITHUB_OUTPUT, import leest het uit de omgeving", () => {
   const src = pkgDir({ name: "@prudai/cli", version: "0.2.2", files: ["index.js"] });
   const out = tmp(), back = tmp();
   try {
@@ -209,10 +196,11 @@ test("main: export zet manifest en brokken in GITHUB_OUTPUT, import leest ze uit
     seal({ outDir: out, name: "@prudai/cli", version: "0.2.2", distTag: "latest", registry: "npmjs" });
     const outFile = join(out, "gh-output");
     assert.equal(main(["export", "--dir", out], { GITHUB_OUTPUT: outFile }, { log: () => {} }), 0);
-    const lines = Object.fromEntries(readFileSync(outFile, "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-    assert.ok(lines.manifest && lines["payload-0"] !== undefined && lines["payload-1"] !== undefined && lines["payload-2"] !== undefined);
-    const env = { RELEASE_MANIFEST: lines.manifest, RELEASE_PAYLOAD_0: lines["payload-0"], RELEASE_PAYLOAD_1: lines["payload-1"], RELEASE_PAYLOAD_2: lines["payload-2"] };
-    assert.equal(main(["import", "--dir", back], env, { log: () => {} }), 0);
+    const text = readFileSync(outFile, "utf8");
+    assert.match(text, /^manifest=\{.*\}$/m);
+    assert.ok(!/payload/.test(text));
+    writeFileSync(join(back, "prudai-cli-0.2.2.tgz"), readFileSync(join(out, "prudai-cli-0.2.2.tgz")));
+    assert.equal(main(["import", "--dir", back], { RELEASE_MANIFEST: text.trim().slice("manifest=".length) }, { log: () => {} }), 0);
     assert.equal(verify({ dir: back, expectName: "@prudai/cli", registry: "npmjs", dryRun: true }).version, "0.2.2");
   } finally { for (const d of [src, out, back]) rmSync(d, { recursive: true, force: true }); }
 });
