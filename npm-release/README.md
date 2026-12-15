@@ -6,7 +6,7 @@ CATO 64d76c05). Elke repo heeft een dunne `release.yml` die hem aanroept; de aan
 **Wat een tag doet** (`git tag v0.2.2 && git push origin v0.2.2`, tag op een commit van `main`):
 
 1. `build` (self-hosted): `plan` leest de versie uit de tag en toetst naam, privé, tag-op-main en *versie > latest* én niet bestaand;
-   de versie gaat in `package.json`, jouw `build-command` bouwt en test, `npm pack` + `seal` maken een tarball met sha512 in `release.json`.
+   de versie gaat in `package.json`, jouw `build-command` bouwt en test, `npm pack` + `seal` maken een tarball met sha512 in `release.json`; `export` zet die als jobuitvoer klaar (de artefactquota van de org zit vol, dus geen `upload-artifact`; tot ca. 1,5 MB, een groter pakket geeft een duidelijke fout).
 2. `publish` (GitHub-hosted, geen code van de repo): `verify` controleert tarball en register opnieuw, dan `npm publish <tarball>` met
    Trusted Publishing (OIDC, geen token) of, voor GitHub Packages, met `GITHUB_TOKEN`; `confirm` leest terug van het register.
 

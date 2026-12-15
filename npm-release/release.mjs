@@ -4,13 +4,14 @@
 //   plan    tag -> versie + dist-tag, en de guards (naam, privé, tag op main, versie hoger dan 'latest')
 //   seal    na `npm pack`: tarball controleren en release.json (naam, versie, sha512) schrijven
 //   verify  in de publish-job: tarball tegen release.json, en het register nog eens toetsen
+//   export / import  de tarball van build naar publish als jobuitvoer (artefactquota is vol)
 //   confirm na het publiceren: staat de versie (en latest) op het register? Begrensd aantal pogingen
 // Meldingen zijn Nederlands en gaan als ::error:: naar de Actions-log; bij een fout is de exitcode 1.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Privé, nooit publiceren (Beau 15-12). Een tag voor deze namen faalt, wat de aanroeper ook invult. */
@@ -148,6 +149,35 @@ export function verify({ dir, expectName, registry, dryRun, lookup = (n, r) => l
   return { name: manifest.name, version: manifest.version, distTag: manifest.distTag, tarball, integrity: manifest.integrity };
 }
 
+/**
+ * Overdracht van build naar publish zonder artefactopslag: de org-quota voor artefacten zit vol ("Artifact storage quota has been hit",
+ * 15-12-2026), dus de tarball reist als jobuitvoer (base64 in brokken; één uitvoer mag maximaal 1 MB zijn). Verify controleert na afloop
+ * de sha512 uit release.json, dus een afgekapte of veranderde overdracht wordt nooit gepubliceerd.
+ */
+export const CHUNK = 700_000;
+export const MAX_CHUNKS = 3;
+
+export function exportPayload(dir, chunkSize = CHUNK, maxChunks = MAX_CHUNKS) {
+  const manifest = JSON.parse(readFileSync(join(dir, "release.json"), "utf8"));
+  const b64 = readFileSync(join(dir, manifest.tarball)).toString("base64");
+  const chunks = [];
+  for (let i = 0; i < b64.length; i += chunkSize) chunks.push(b64.slice(i, i + chunkSize));
+  if (chunks.length > maxChunks) {
+    throw new Error(`pakket te groot voor de overdracht als jobuitvoer (${Math.round((b64.length * 3) / 4 / 1024)} kB, maximaal ${Math.floor((maxChunks * chunkSize * 3) / 4 / 1024)} kB): verhoog MAX_CHUNKS of kies een andere overdracht`);
+  }
+  return { manifest: JSON.stringify(manifest), chunks };
+}
+
+export function importPayload({ manifest, chunks, dir }) {
+  const parsed = JSON.parse(manifest);
+  if (typeof parsed.tarball !== "string" || basename(parsed.tarball) !== parsed.tarball || !parsed.tarball.endsWith(".tgz")) {
+    throw new Error("ongeldige bestandsnaam voor de tarball in het manifest");
+  }
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "release.json"), `${JSON.stringify(parsed, null, 2)}\n`);
+  writeFileSync(join(dir, parsed.tarball), Buffer.from(chunks.join(""), "base64"));
+}
+
 /** Na het publiceren: staat de versie op het register (en is het latest als dat de bedoeling was)? Begrensd aantal pogingen. */
 export function confirm({ name, version, distTag, registry, lookup = (n, r) => lookupRegistry(n, r), attempts = 6, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   let last = "";
@@ -172,8 +202,8 @@ function flags(argv) {
 export function main(argv, env = process.env, deps = {}) {
   const log = deps.log ?? ((m) => console.log(m));
   const lookup = deps.lookup ?? ((n, r) => lookupRegistry(n, r));
-  const emit = (pairs) => {
-    for (const [k, v] of Object.entries(pairs)) log(`${k}=${v}`);
+  const emit = (pairs, { quiet = false } = {}) => {
+    for (const [k, v] of Object.entries(pairs)) log(quiet ? `${k}=<${String(v).length} tekens>` : `${k}=${v}`);
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, Object.entries(pairs).map(([k, v]) => `${k}=${v}\n`).join(""));
   };
   try {
@@ -193,11 +223,17 @@ export function main(argv, env = process.env, deps = {}) {
     } else if (command === "verify") {
       const v = verify({ dir: resolve(f.dir), expectName: f["expect-name"], registry: f.registry, dryRun: f["dry-run"] === "yes", lookup });
       emit({ version: v.version, "dist-tag": v.distTag, tarball: v.tarball, integrity: v.integrity });
+    } else if (command === "export") {
+      const p = exportPayload(resolve(f.dir));
+      emit({ manifest: p.manifest, ...Object.fromEntries(Array.from({ length: MAX_CHUNKS }, (_, i) => [`payload-${i}`, p.chunks[i] ?? ""])) }, { quiet: true });
+    } else if (command === "import") {
+      importPayload({ manifest: env.RELEASE_MANIFEST ?? "", chunks: Array.from({ length: MAX_CHUNKS }, (_, i) => env[`RELEASE_PAYLOAD_${i}`] ?? ""), dir: resolve(f.dir) });
+      log(`tarball hersteld in ${f.dir}`);
     } else if (command === "confirm") {
       confirm({ name: f.name, version: f.version, distTag: f["dist-tag"], registry: f.registry, lookup, ...(deps.sleep ? { sleep: deps.sleep } : {}) });
       emit({ bevestigd: `${f.name}@${f.version}` });
     } else {
-      throw new Error(`onbekende opdracht "${command}" (plan, seal, verify, confirm)`);
+      throw new Error(`onbekende opdracht "${command}" (plan, seal, export, import, verify, confirm)`);
     }
     return 0;
   } catch (error) {

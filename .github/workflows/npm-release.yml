@@ -17,10 +17,10 @@
 #         dry-run: ${{ github.event_name == 'pull_request' }}
 #
 # Route (bron: docs.npmjs.com/trusted-publishers, gelezen 15-12-2026, houdbaar_tot 2027-03-15):
-#   - build + test op onze self-hosted runner (job `build`), daarna `npm pack` -> tarball + release.json als artefact;
+#   - build + test op onze self-hosted runner (job `build`), daarna `npm pack` -> tarball + release.json als jobuitvoer;
 #   - publiceren in een eigen job op een GitHub-hosted runner (`publish`): npm Trusted Publishing (OIDC) ondersteunt
 #     self-hosted runners niet. Die job draait geen code uit de aanroepende repo, alleen de gepinde tooling uit deze repo en
-#     publiceert exact de tarball uit `build` (sha512 gecontroleerd). Geen NPM_TOKEN, nergens.
+#     publiceert exact de tarball uit `build` (sha512 gecontroleerd; overdracht als jobuitvoer, want de artefactquota van de org zit vol). Geen NPM_TOKEN, nergens.
 #   - npm valideert de bestandsnaam van de AANROEPENDE workflow (npm/documentation#1755): de trusted publisher op npmjs.com
 #     verwijst dus naar release.yml van de repo, niet naar dit bestand.
 #   - provenance: npm maakt die alleen voor publieke repo's; voor een private repo slaan we `--provenance` over.
@@ -93,7 +93,10 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       dist-tag: ${{ steps.plan.outputs.dist-tag }}
-      artifact: ${{ steps.art.outputs.name }}
+      manifest: ${{ steps.export.outputs.manifest }}
+      payload-0: ${{ steps.export.outputs.payload-0 }}
+      payload-1: ${{ steps.export.outputs.payload-1 }}
+      payload-2: ${{ steps.export.outputs.payload-2 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -141,12 +144,6 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run-version "0.0.0-dryrun.${GITHUB_RUN_NUMBER}"); fi
           node "$TOOLING" "${args[@]}"
 
-      - name: Artefactnaam
-        id: art
-        env:
-          PACKAGE_NAME: ${{ inputs.package-name }}
-        run: echo "name=npm-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(echo "$PACKAGE_NAME" | tr '@/' '--')" >> "$GITHUB_OUTPUT"
-
       - name: Versie uit de tag in het pakket zetten
         env:
           VERSION: ${{ steps.plan.outputs.version }}
@@ -177,12 +174,11 @@ jobs:
           (cd "$PACKAGE_DIR" && npm pack --pack-destination "$out")
           node "$TOOLING" seal --out-dir "$out" --name "$PACKAGE_NAME" --version "$VERSION" --dist-tag "$DIST_TAG" --registry "$REGISTRY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ steps.art.outputs.name }}
-          path: ${{ runner.temp }}/npm-release-out/
-          if-no-files-found: error
-          retention-days: 7
+      # Geen artefactopslag: de org-quota daarvoor zit vol ("Artifact storage quota has been hit", 15-12-2026). De tarball
+      # (met sha512 in release.json) reist als jobuitvoer; `verify` in de publish-job weigert alles wat niet klopt.
+      - name: Tarball klaarzetten voor de publish-job
+        id: export
+        run: node "$TOOLING" export --dir "$RUNNER_TEMP/npm-release-out"
 
   publish:
     name: publiceren ${{ inputs.package-name }}${{ inputs.dry-run && ' (dry-run)' || '' }}
@@ -204,16 +200,18 @@ jobs:
           sparse-checkout: npm-release
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.build.outputs.artifact }}
-          path: ${{ runner.temp }}/npm-release-out
+      - name: Tarball herstellen uit de jobuitvoer van build
+        env:
+          RELEASE_MANIFEST: ${{ needs.build.outputs.manifest }}
+          RELEASE_PAYLOAD_0: ${{ needs.build.outputs.payload-0 }}
+          RELEASE_PAYLOAD_1: ${{ needs.build.outputs.payload-1 }}
+          RELEASE_PAYLOAD_2: ${{ needs.build.outputs.payload-2 }}
+        run: node "$TOOLING" import --dir "$RUNNER_TEMP/npm-release-out"
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           registry-url: ${{ inputs.registry == 'github' && 'https://npm.pkg.github.com' || 'https://registry.npmjs.org' }}
-          package-manager-cache: false # nooit cache in een release
 
       - name: npm op de vereiste versie
         run: |
